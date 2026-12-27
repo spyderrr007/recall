@@ -3,191 +3,137 @@ import SwiftUI
 
 @main
 struct RecallApp: App {
-  @StateObject private var library = Library()
+  @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+  private let library = Library.shared
+
   var body: some Scene {
     Window("Recall", id: "recall") {
-      LibraryView(store: library)
-        .frame(minWidth: 880, minHeight: 552)
-        .onAppear {
-          NSApp.setActivationPolicy(.regular)
-          NSApp.activate(ignoringOtherApps: true)
-        }
+      LibraryView(store: library).frame(minWidth: 940, minHeight: 560).tint(ink)
     }
-    .defaultSize(width: 1070, height: 688)
+    .defaultSize(width: 1180, height: 740)
     .windowStyle(.hiddenTitleBar)
-    .commands {
-      CommandGroup(replacing: .newItem) {
-        Button("Add files or folder…") { library.choose() }.keyboardShortcut("o").disabled(
-          library.busy)
-        Button("Save a link…") { library.showLink = true }.keyboardShortcut("l").disabled(
-          library.busy)
-      }
-    }
+    .commands { RecallCommands(store: library) }
+
+    Settings { SettingsView(store: library).tint(ink) }
   }
 }
 
 @MainActor
-final class Library: ObservableObject {
-  @Published var results = Results()
-  @Published var selected: String?
-  @Published var current: Entry?
-  @Published var busy = false
-  @Published var report: ImportReport?
-  @Published var showReport = false
-  @Published var showLink = false
-  @Published var showClear = false
-  @Published var message = "Ready"
-  @Published var query = "" { didSet { refresh() } }
-  @Published var group = "All" { didSet { refresh() } }
-  @Published var smart = true { didSet { refresh() } }
-  @Published var error: String?
-  private var index: Search?
-  private var searchTask: Task<Void, Never>?
-  var task: Task<Void, Never>?
-  init() {
-    do {
-      let fm = FileManager.default
-      let folder = try fm.url(
-        for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-      ).appendingPathComponent("RecallLocal", isDirectory: true)
-      try fm.createDirectory(
-        at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      let file = folder.appendingPathComponent("index.sqlite")
-      index = try Search(path: file.path)
-      try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-      refresh()
-    } catch { self.error = error.localizedDescription }
-  }
-  func refresh(prefer: String? = nil) {
-    guard let index else { return }
-    searchTask?.cancel()
-    searchTask = Task {
-      do {
-        try await Task.sleep(for: .milliseconds(115))
-        let hits = try await index.find(query, filter: group, smart: smart)
-        try Task.checkCancellation()
-        results = hits
-        let id = prefer ?? selected
-        select(hits.hits.first { $0.id == id }?.id ?? hits.hits.first?.id)
-      } catch is CancellationError {} catch { self.error = error.localizedDescription }
+final class AppDelegate: NSObject, NSApplicationDelegate {
+  private lazy var quickPanel = QuickPanel(store: .shared)
+  private var menuBarItem: NSStatusItem?
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    NSApp.setActivationPolicy(.regular)
+    NSApp.activate(ignoringOtherApps: true)
+    let library = Library.shared
+    library.showQuickSearch = { [weak self] in self?.quickPanel.toggle() }
+    library.registerShortcut()
+    library.prepareRecognition()
+    addMenuBarItem(library)
+    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { _ in
+      MainActor.assumeIsolated { library.diskMounted() }
     }
   }
-  func select(_ id: String?) {
-    selected = id
-    guard let id, let index else {
-      current = nil
-      return
+  // SwiftUI's MenuBarExtra redraws its icon for every display whenever any window updates. That took a third
+  // of the main thread while browsing results, so this is a plain status item.
+  private func addMenuBarItem(_ library: Library) {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    item.button?.image = NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "Recall")
+    let menu = NSMenu()
+    menu.addItem(withTitle: "Quick Search", action: #selector(quickSearch), keyEquivalent: "").target = self
+    menu.addItem(withTitle: "Open Recall", action: #selector(openWindow), keyEquivalent: "").target = self
+    menu.addItem(.separator())
+    menu.addItem(withTitle: "Sync Folders Now", action: #selector(syncFolders), keyEquivalent: "").target = self
+    menu.addItem(.separator())
+    menu.addItem(withTitle: "Quit Recall", action: #selector(NSApplication.terminate), keyEquivalent: "")
+    item.menu = menu
+    menuBarItem = item
+    item.isVisible = library.menuBar
+    library.menuBarChanged = { item.isVisible = $0 }
+  }
+  @objc private func quickSearch() { Library.shared.showQuickSearch() }
+  @objc private func openWindow() { Library.shared.showWindow() }
+  @objc private func syncFolders() { Library.shared.syncNow() }
+
+  // Quick search and folder sync keep working after the window closes.
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard Library.shared.importing else { return .terminateNow }
+    let alert = NSAlert()
+    alert.messageText = "Recall is still indexing files"
+    alert.informativeText = "Files that are done stay in your library. Add the rest again later to finish."
+    alert.addButton(withTitle: "Keep Indexing")
+    alert.addButton(withTitle: "Quit Anyway")
+    return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
+  }
+}
+
+struct RecallCommands: Commands {
+  let store: Library
+
+  var body: some Commands {
+    SidebarCommands()
+    CommandGroup(replacing: .newItem) {
+      Button("Add Files or Folder…") { store.choose() }.keyboardShortcut("o").disabled(store.importing)
+      Button("Save a Link…") { store.newLink() }.keyboardShortcut("l")
+      Divider()
+      Button("Sync Folders Now") { store.syncNow() }.keyboardShortcut("r").disabled(store.busy || store.folders.isEmpty)
+      Button("Check All Indexed Files") { store.load(.refresh) }.disabled(store.busy || store.results.total == 0)
     }
-    if current?.id != id { current = nil }
-    Task {
-      do {
-        let item = try await index.get(id)
-        if selected == id { current = item }
-      } catch { self.error = error.localizedDescription }
+    CommandGroup(after: .textEditing) {
+      Button("Search Library") { store.focusSearch() }.keyboardShortcut("k")
+      Button("Find") { store.focusSearch() }.keyboardShortcut("f")
+      Button("Next Match") { store.stepMatch(1) }.keyboardShortcut("g").disabled(store.matchCount == 0)
+      Button("Previous Match") { store.stepMatch(-1) }.keyboardShortcut("g", modifiers: [.command, .shift])
+        .disabled(store.matchCount == 0)
     }
-  }
-  func move(_ step: Int) {
-    let hits = results.hits
-    guard let at = hits.firstIndex(where: { $0.id == selected }) else { return }
-    select(hits[min(max(0, at + step), hits.count - 1)].id)
-  }
-  func choose() {
-    guard !busy else { return }
-    let panel = NSOpenPanel()
-    panel.canChooseDirectories = true
-    panel.canChooseFiles = true
-    panel.allowsMultipleSelection = true
-    panel.prompt = "Index locally"
-    panel.message =
-      "Choose up to 500 files or a small folder. Recall stores extracted text on this Mac until you remove it. Avoid folders containing sensitive data."
-    if panel.runModal() == .OK { load(.selection(panel.urls)) }
-  }
-  func load(_ source: ImportSource) {
-    guard let index, !busy else { return }
-    busy = true
-    report = nil
-    message = "Reading files…"
-    task = Task {
-      defer {
-        busy = false
-        task = nil
-        refresh()
+    CommandGroup(before: .sidebar) {
+      Button("Ask Your Library") { store.place = .ask }.keyboardShortcut("j")
+      Button("All Items") { store.place = .scope(.all) }.keyboardShortcut("1")
+      Button("Pinned") { store.place = .scope(.pinned) }.keyboardShortcut("2")
+      ForEach(Array(kinds.enumerated()), id: \.element) { i, kind in
+        Button(kind) { store.place = .scope(.kind(kind)) }.keyboardShortcut(KeyEquivalent(Character("\(i + 3)")))
       }
-      do {
-        let result = try await index.importFiles(source) { current, total in
-          self.message = "Indexing \(current) of \(total)"
-        }
-        report = result
-        message = result.summary
-        if !result.indexed.isEmpty {
-          query = ""
-          group = "All"
-        }
-      } catch is CancellationError { message = "Stopped" } catch {
-        self.error = error.localizedDescription
-        message = "Import stopped"
+      Divider()
+    }
+    CommandMenu("Item") {
+      // Ask shows no selected document, so there is nothing to act on.
+      ItemActions(store: store, hit: store.place == .ask ? nil : store.selectedHit, shortcuts: true)
+     }
+  }
+}
+
+/// Everything a user can do with one document, for the menu bar, context menus and the preview.
+struct ItemActions: View {
+  let store: Library
+  let hit: Hit?
+  var shortcuts = false
+
+  var body: some View {
+    let id = hit?.id
+    let link = id?.hasPrefix("link:") == true
+    let sample = id?.hasPrefix("example:") == true
+    Group {
+      if link {
+        Button("Open Link") { store.show(id) }.keyboardShortcut(shortcuts ? KeyboardShortcut(.return) : nil)
+        Button("Edit Link…") { if let id { store.editLink(id) } }
+      } else {
+        Button("Open") { store.openOriginal(id) }.keyboardShortcut(shortcuts ? KeyboardShortcut(.return) : nil)
+          .disabled(sample)
+        Button("Show in Finder") { store.show(id) }
+          .keyboardShortcut(shortcuts ? KeyboardShortcut("r", modifiers: [.command, .shift]) : nil).disabled(sample)
+        Button("Quick Look") { store.preview(id) }.keyboardShortcut(shortcuts ? KeyboardShortcut("y") : nil)
+          .disabled(sample)
       }
-    }
-  }
-  func add(_ entries: [Entry]) {
-    guard let index, !busy else { return }
-    busy = true
-    Task {
-      defer {
-        busy = false
-        refresh(prefer: entries.first?.id)
-      }
-      do {
-        for entry in entries { try await index.put(entry) }
-        report = nil
-        query = ""
-        group = "All"
-        message = "Saved locally"
-      } catch { self.error = error.localizedDescription }
-    }
-  }
-  func pin(_ id: String) {
-    Task {
-      do {
-        try await index?.toggle(id)
-        refresh()
-      } catch { self.error = error.localizedDescription }
-    }
-  }
-  func forget(_ id: String?) {
-    guard !busy else { return }
-    Task {
-      do {
-        if let id {
-          try await index?.remove(id)
-        } else {
-          try await index?.clear()
-          group = "All"
-          query = ""
-        }
-        current = nil
-        report = nil
-        message = "Removed from Recall"
-        refresh()
-      } catch { self.error = error.localizedDescription }
-    }
-  }
-  func openSource() {
-    guard let url = current?.url else { return }
-    if url.isFileURL {
-      if !FileManager.default.fileExists(atPath: url.path) {
-        error = "The original file is unavailable. The indexed copy is still here."
-        return
-      }
-      NSWorkspace.shared.activateFileViewerSelecting([url])
-    } else {
-      NSWorkspace.shared.open(url)
-    }
-  }
-  func copy() {
-    guard let current else { return }
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(current.text, forType: .string)
-    message = "Copied to clipboard"
+      Divider()
+      Button(hit?.pinned == true ? "Unpin" : "Pin") { store.togglePin(id) }
+        .keyboardShortcut(shortcuts ? KeyboardShortcut("d") : nil)
+      Button("Copy Text") { store.copyText(id) }
+        .keyboardShortcut(shortcuts ? KeyboardShortcut("c", modifiers: [.command, .shift]) : nil)
+      Divider()
+      Button("Remove from Recall", role: .destructive) { store.forget(id) }
+    }.disabled(hit == nil)
   }
 }
