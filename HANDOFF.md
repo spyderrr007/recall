@@ -1,18 +1,10 @@
-# Continue Recall in Codex
+# Continue Recall
 
-Build a useful local personal search app for a software engineer on macOS. This repository is the working project. The app uses native SwiftUI, SQLite FTS5, Natural Language, PDFKit and Vision. See README.md for the commands and data boundaries. A first version is already implemented.
+Recall is a local personal search app for a software engineer on macOS. This repository is the working project. Version 0.2.0 is implemented. Start with [README.md](README.md), then [docs/architecture.md](docs/architecture.md) and [docs/development.md](docs/development.md), which lists the commands, known limits and next ideas.
 
-Keep user documents opt-in. Use generated fixtures for verification. Leave private folders, unrelated work, cloud services and remote repositories alone unless requested.
+Rules for this project:
 
-## Current state
-
-Continue in this checkout. The local build and all 22 smoke checks passed on the development Mac, including generated screenshot OCR and blank-image handling. Vision may fail to create a pixel buffer inside a restricted runner. See README.md for the explicit skip option.
-
-The footer opens a per-file import report. Retry rechecks failed files at their original paths. The report stays in memory. Tests cover mixed imports, repaired files, symlink substitution and pin retention on refresh.
-
-## Next iteration
-
-1. Add opt-in folder refresh that previews new, changed and missing paths, then a keyboard-accessible quick-search panel. Leave background monitoring off until enabled.
-2. Later, prototype linked related documents and grounded local Q&A with citations. Keep keyword search usable when a model is unavailable.
-
-Use incremental commits only when requested. Do not upload the local search database or test with personal documents.
+- Keep user documents opt-in. Use generated fixtures for verification, and set `RECALL_DATA` so development never touches the real library.
+- Do not upload the search database. Leave private folders, unrelated work, cloud services and remote repositories alone unless requested.
+- Commit only when requested.
+- Keep keyword search usable when a model is unavailable, and leave folder syncing off until the user enables it.

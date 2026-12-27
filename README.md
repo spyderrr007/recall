@@ -1,35 +1,42 @@
 # Recall
 
-Personal search for macOS 14+. Index only the documents you select. The first launch has an empty library. Click **Try six examples** and search for `docker`, `orders` or `seaside vacation and pictures`. The last query uses the optional English sentence model on your Mac.
+Search notes, code, documents, PDFs and screenshots by what they say. Recall indexes the files you choose on your Mac and works without an account or API key.
 
-## Run locally
+![Searching a library in Recall](docs/images/search.jpg)
 
-Use a Mac with a current Xcode or command-line toolchain. No API keys, external packages or background service are needed.
+![Colored code with matches marked](docs/images/code.jpg)
+
+- **Search by content.** Keyword results first, then related passages found by meaning.
+- **Read screenshots and scans.** Text in images and scanned PDF pages is recognized on device.
+- **Preview the original.** View images and PDFs, browse syntax-highlighted code, or switch to extracted text to see matches.
+- **Stay current.** Folders you choose can sync as files change.
+- **Quick Search.** Press ⌥⌘K from any app while Recall is running.
+- **Ask questions.** Ask shows matching passages. Written answers with citations require macOS 26 or later and a ready Apple Intelligence model.
+
+## Start
+
+You need macOS 14 or later and a current Xcode or its command-line tools.
 
 ```sh
+git clone https://github.com/spyderrr007/recall.git
+cd recall
 make run
-make test
 ```
 
-`make build` creates a locally signed application in `build/Recall.app`. It is for local development and has no Apple notarization. To edit in Xcode, open `Package.swift`. The standalone smoke tests run from `make test`. They generate temporary fixtures for the database, PDF and image checks. If a headless build cannot create a Vision pixel buffer, `RECALL_SKIP_VISION=1 make test` allows a reported skip of the OCR checks on failure.
+Click **Try Six Examples**, or drop a folder on the window. The first launch prepares macOS text recognition in the background, which can take a minute. You can use the app meanwhile.
 
-## Daily use
+If you already have a checkout, run `make run` from the project folder. It creates a locally signed app in `build/Recall.app` for the Mac that built it. This build has no Apple notarization.
 
-- **⌘O** adds local files or a small folder. **⌘L** stores a bookmark with your title and notes. The app does not fetch the page.
-- After importing or refreshing, click **Import details** in the footer to see which files were indexed, skipped or failed. Fix failed files in place and choose **Retry failed**. For a skipped format, export a supported copy and add it separately. The report stays in memory. A failed refresh keeps the last indexed text and pin.
-- **⌘K** focuses search. Type part of a filename or a few keywords, use ↑ and ↓ to preview, and press Return to reveal the file in Finder or open a bookmark. Escape clears the query.
-- Use the pin button for favorites and the copy button for the indexed text. Filter by type or turn off Smart search for keyword-only results.
-- The ••• menu refreshes known files. Re-add a folder to pick up new files. Remove obsolete entries manually. Removing an entry never deletes the source file.
+## Upgrade from 0.1
 
-## Local data
+Quit Recall with **⌘Q** before opening the new build. Recall upgrades your existing library on launch. If you keep links or notes only in Recall, back up `~/Library/Application Support/RecallLocal/` while the app is closed.
 
-Recall keeps extracted text, filenames, paths, URLs, pins and vectors in a local SQLite database at `~/Library/Application Support/RecallLocal/index.sqlite`. The database is not encrypted by the app. It may be included in computer backups. No tracker or remote model is used. Opening a link uses your default browser. Avoid secrets and confidential folders. A filename filter skips some common credential files but cannot detect secrets in content. Clear local index erases the active database contents, including manually saved links. It does not erase backups.
+## Documentation
 
-The importer limits a selection to 500 supported files, 20 MiB each. It skips hidden paths, package descendants, common dependency folders and symlinks encountered during folder scans. It handles UTF-8 documents and code, the first 120 pages of selectable-text PDFs and supported screenshot formats through Vision. Extracted text is capped at 120,000 characters and plain text at 240,000 input bytes. Image-only PDFs need a separate OCR step.
-
-## Design
-
-- SwiftUI and AppKit for the window, keyboard controls and system file picker.
-- `Reader.swift` extracts local content. `Search.swift` serializes writes in an actor and updates FTS5, metadata and vectors transactionally. File paths are normalized for duplicate imports.
-- Full-text prefix results rank first. Related English passages come from Apple's local Natural Language embeddings and cosine similarity over the opening sentence and first 12 overlapping passages. Related hits are approximate. With no installed model the keyword index still works.
-- `Import.swift` handles file imports, refreshes and retries. `Recall.swift` coordinates progress, cancellation and selection. `Views.swift` contains the library, import report, preview pane and bookmark sheet.
+| Guide | What it covers |
+| --- | --- |
+| [User guide](docs/user-guide.md) | Adding files, searching, folders, quick search, asking questions, shortcuts, troubleshooting |
+| [Privacy](docs/privacy.md) | What is stored, where, what is refused, and how to erase it |
+| [Architecture](docs/architecture.md) | How the parts fit together, the database, and why key decisions were made |
+| [Development](docs/development.md) | Building, testing, measuring, and what to work on next |
+| [Changelog](CHANGELOG.md) | What changed in each version |
